@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mycel_enterprise
+description: Mycel Enterprise
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
