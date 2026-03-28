@@ -8,3 +8,5 @@ config:
 artifacts:
   web:
     command: ["npx", "vite", "dev", "--host", "--port", "3002"]
+    env:
+      VITE_PROXY_PATHS: "/api,/chat,/health,/ready"

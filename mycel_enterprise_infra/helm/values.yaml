@@ -15,6 +15,7 @@ artifacts:
       egress-tier: external
     env:
       ACCEPT_LICENSE: "yes"
+      SERVICE_NAME: "Mycel Enterprise"
 
   web:
     image: mycel_enterprise_web
@@ -26,6 +27,7 @@ artifacts:
     env:
       ACCEPT_LICENSE: "yes"
       VITE_API_BASE_URL: "http://api.enterprise.mycel.test"
+      VITE_IAM_API_URL: "http://api.iam.mycel.test"
 
   mcp:
     image: mycel_enterprise_mcp
@@ -69,7 +71,6 @@ config:
   SUBMODULES: ""
   LOG_LEVEL: info
   OTEL_SERVICE_NAME: mycel-enterprise-service
-  VAULT_SECRET_PATHS: "secret/cluster,secret/mycel_enterprise"
-  MCP_URL: "http://mycel-enterprise-mcp"
+  MCP_URL: "http://mycel-enterprise-mcp/mcp"
 
 replicas: 1
