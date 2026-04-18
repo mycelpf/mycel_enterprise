@@ -1,0 +1,18 @@
+# mycel_enterprise/infra/dockerfile/Dockerfile.mobile
+#
+# Runtime-only image for mycel_enterprise mobile shell.
+# Flutter web is pre-built on the host; this image just serves the output.
+
+ARG ROOT_MODULE_NAME=mycel_enterprise
+
+# ---- Runtime stage ----
+FROM node:20-slim
+ARG ROOT_MODULE_NAME=mycel_enterprise
+
+RUN npm install -g serve@latest
+WORKDIR /app
+COPY ${ROOT_MODULE_NAME}_mobile/build/web/ .
+
+EXPOSE 3003
+USER node
+CMD ["serve", "-s", ".", "-l", "3003"]

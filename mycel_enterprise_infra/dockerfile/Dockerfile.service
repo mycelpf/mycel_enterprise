@@ -1,0 +1,108 @@
+# Mycel Enterprise NestJS/Fastify service.
+#
+# Build context: active_workspace/ (workspace root).
+# --build-arg ROOT_MODULE_PATH=mycel_enterprise  (default)
+# --build-arg MYCEL_CORE_PATH=mycel_core         (default)
+#
+# Dependency strategy:
+#   Enterprise's package.json has `"@mycel/core-service": "file:../../mycel_core/..."`.
+#   .npmrc sets install-links=true so npm installs that file: dep as a real
+#   directory copy (not a symlink) and hoists all of core's transitive deps
+#   into enterprise's node_modules — one `npm install` covers everything.
+#
+# No Prisma in this pilot — enterprise only exposes /api/enterprise/status.
+# Config-store CRUD endpoints (with their own schema) are deferred.
+
+ARG MYCEL_CORE_PATH=mycel_core
+ARG ROOT_MODULE_PATH=mycel_enterprise
+
+# ---- Builder ----------------------------------------------------------------
+FROM node:24-alpine AS builder
+RUN apk add --no-cache openssl ca-certificates
+
+ARG MYCEL_CORE_PATH
+ARG ROOT_MODULE_PATH
+
+WORKDIR /workspace
+
+# 1. Build mycel_core_service so its dist/ is present for the file: dep copy.
+#    install-links=true means npm install in step 2 copies core directly from
+#    source (no tarball needed) — core just needs to be built first.
+COPY ${MYCEL_CORE_PATH}/mycel_core_service ${MYCEL_CORE_PATH}/mycel_core_service/
+WORKDIR /workspace/${MYCEL_CORE_PATH}/mycel_core_service
+RUN npm ci --no-audit --no-fund
+RUN npm run build
+
+# 2. Install enterprise deps.
+#    No package-lock.json yet (fresh scaffold), so use `npm install`. After the
+#    first build the lockfile can be committed and switched to `npm ci`.
+#    --ignore-scripts: core's postinstall tries to run prisma generate against
+#    core's schema; enterprise doesn't use Prisma, so just skip postinstalls.
+WORKDIR /workspace/${ROOT_MODULE_PATH}/mycel_enterprise_service
+COPY ${ROOT_MODULE_PATH}/mycel_enterprise_service/.npmrc        ./.npmrc
+COPY ${ROOT_MODULE_PATH}/mycel_enterprise_service/package.json  ./
+RUN npm install --ignore-scripts --no-audit --no-fund
+
+# 3. Build enterprise TypeScript
+COPY ${ROOT_MODULE_PATH}/mycel_enterprise_service/src          ./src
+COPY ${ROOT_MODULE_PATH}/mycel_enterprise_service/tsconfig*.json ./
+COPY ${ROOT_MODULE_PATH}/mycel_enterprise_service/nest-cli.json  ./
+RUN npm run build
+
+# ---- Runtime ----------------------------------------------------------------
+FROM node:24-alpine
+RUN apk add --no-cache openssl ca-certificates libstdc++
+RUN addgroup -S -g 1001 appuser \
+ && adduser  -S -u 1001 -G appuser -H -s /sbin/nologin appuser
+
+ARG ROOT_MODULE_PATH=mycel_enterprise
+WORKDIR /app
+
+COPY --from=builder --chown=1001:1001 /workspace/${ROOT_MODULE_PATH}/mycel_enterprise_service/package.json  ./package.json
+COPY --from=builder --chown=1001:1001 /workspace/${ROOT_MODULE_PATH}/mycel_enterprise_service/node_modules  ./node_modules
+COPY --from=builder --chown=1001:1001 /workspace/${ROOT_MODULE_PATH}/mycel_enterprise_service/dist          ./dist
+
+# Remove build-only packages and dead weight
+RUN npm cache clean --force \
+ && rm -rf \
+      node_modules/typescript \
+      node_modules/@types \
+      node_modules/@prisma/studio-core \
+      node_modules/@prisma/dev \
+      node_modules/@prisma/query-plan-executor \
+      node_modules/@electric-sql \
+      node_modules/react \
+      node_modules/react-dom \
+      node_modules/effect \
+ && find node_modules \( \
+      -name "*.md"      -o \
+      -name "*.ts"      -o \
+      -name "*.map"     -o \
+      -name "LICENSE*"  -o \
+      -name "CHANGELOG*" -o \
+      -name "README*"   -o \
+      -name "test"      -type d -o \
+      -name "tests"     -type d -o \
+      -name "__tests__" -type d \
+    \) -delete 2>/dev/null || true
+
+RUN printf '#!/bin/sh\nif [ "$ACCEPT_LICENSE" != "yes" ]; then\n  echo "========================================================"\n  echo "  PROPRIETARY SOFTWARE — CogniWorks"\n  echo "  You must accept the license to use this software."\n  echo "  Set ACCEPT_LICENSE=yes to accept."\n  echo "  See LICENSE for full terms."\n  echo "========================================================"\n  exit 1\nfi\nexec "$@"\n' > /usr/local/bin/entrypoint.sh \
+ && chmod +x /usr/local/bin/entrypoint.sh
+
+USER appuser
+ENV NODE_ENV=production \
+    PORT=3000 \
+    NODE_OPTIONS="--max-old-space-size=384" \
+    NODE_COMPILE_CACHE=/tmp/.node-compile-cache
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+  CMD node -e "require('http').get('http://localhost:'+process.env.PORT+'/healthz', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
+LABEL org.opencontainers.image.source="https://github.com/cogniworks/mycel_enterprise" \
+      org.opencontainers.image.description="Mycel Enterprise NestJS/Fastify service" \
+      org.opencontainers.image.vendor="CogniWorks" \
+      org.opencontainers.image.licenses="LicenseRef-Proprietary" \
+      mycel.artifact.type="service" \
+      mycel.platform.runtime="nest-fastify" \
+      mycel.base.distro="alpine"
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["node", "dist/main.js"]

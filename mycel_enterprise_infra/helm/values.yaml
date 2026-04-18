@@ -24,10 +24,13 @@ artifacts:
     subdomain: ""
     probe: /
     serviceUrl: true
+    clusterEnv: true
     env:
       ACCEPT_LICENSE: "yes"
-      VITE_API_BASE_URL: "http://api.enterprise.mycel.test"
-      VITE_IAM_API_URL: "http://api.iam.mycel.test"
+      # Consumed by core's /runtime-config.js → window.__MYCEL_CONFIG__.MYCEL_IAM_API_URL
+      MYCEL_IAM_API_URL: "http://api.mycel-iam.mycel.test"
+      # Consumed by core's /runtime-config.js → window.__MYCEL_CONFIG__.MYCEL_ENTERPRISE_API_URL
+      MYCEL_ENTERPRISE_API_URL: "http://api.mycel-enterprise.mycel.test"
 
   mcp:
     image: mycel_enterprise_mcp
@@ -60,7 +63,7 @@ artifacts:
       ACCEPT_LICENSE: "yes"
 
 ingress:
-  slug: enterprise
+  slug: mycel-enterprise
   domain: mycel.test
   className: traefik
   tls: false

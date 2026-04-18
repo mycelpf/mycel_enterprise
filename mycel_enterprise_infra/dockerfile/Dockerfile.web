@@ -1,0 +1,92 @@
+# mycel_enterprise/mycel_enterprise_infra/dockerfile/Dockerfile.web
+#
+# Enterprise web image — composed atop mycel_core_web's Next.js shell.
+#
+# Composition model (single inheritance):
+#   FROM ghcr.io/mycelpf/mycel_core_web-builder:${CORE_VERSION}
+#   → inherits /app = core_web project (source, next CLI, node_modules)
+#   → install enterprise as a file: dep into core's node_modules
+#   → regenerate @mycel/registry alias target to point at enterprise's index
+#   → re-run `next build` so enterprise pages are bundled into the standalone output
+#   → collapse into a minimal runtime stage (server.js + standalone tree)
+#
+# Build context: active_workspace/ (workspace root).
+# Build args:
+#   CORE_VERSION      — core builder tag to inherit from (default latest)
+#   ROOT_MODULE_NAME  — module identifier used for path + env conventions
+#   ROOT_MODULE_PATH  — workspace-relative path to this module
+
+ARG CORE_VERSION=latest
+ARG ROOT_MODULE_NAME=mycel_enterprise
+ARG ROOT_MODULE_PATH=mycel_enterprise
+
+# ---- Module installer (publishable as mycel_enterprise_web-builder) ---------
+# Inherit from core_web's builder tag. Local dev builds resolve from Docker's
+# image cache (build-core-web.sh tags local + ghcr); CI pulls from ghcr.
+# Publishing --target module-installer as mycel_enterprise_web-builder gives
+# vera_* modules a pre-loaded base with enterprise source + auth already in
+# node_modules — no re-running next build required for the base.
+FROM ghcr.io/mycelpf/mycel_core_web-builder:${CORE_VERSION} AS module-installer
+
+ARG ROOT_MODULE_NAME
+ARG ROOT_MODULE_PATH
+
+# core_web project root inherited from base image
+WORKDIR /app
+
+# Stage module source outside /app so `npm install file:...` sees a clean tree
+# (npm won't install a package sitting inside the consuming project).
+COPY ${ROOT_MODULE_PATH}/${ROOT_MODULE_NAME}_web/package.json /module_staging/
+COPY ${ROOT_MODULE_PATH}/${ROOT_MODULE_NAME}_web/src          /module_staging/src
+
+# Install the module into core_web's node_modules as a file: dep.
+# After this step, /app/node_modules/${ROOT_MODULE_NAME}_web/ contains enterprise source,
+# and core's `@mycel/registry` turbopack alias target is resolvable.
+RUN npm install --install-links --no-save --no-audit --no-fund file:/module_staging
+
+# Regenerate the registry inside the installed module entry.
+# generate-registry.js reads ROOT_MODULE_NAME + MYCEL_REGISTRY_PATH and writes
+# mycel_registry.ts that imports from the module's index.
+ENV ROOT_MODULE_NAME=${ROOT_MODULE_NAME}
+ENV MYCEL_REGISTRY_PATH=/app/node_modules/${ROOT_MODULE_NAME}_web/src/mycel_registry.ts
+RUN node scripts/generate-registry.js
+
+ENV MYCEL_REGISTRY_PATH=./node_modules/${ROOT_MODULE_NAME}_web/src/mycel_registry.ts
+ENV MYCEL_TRANSPILE_MODULES=${ROOT_MODULE_NAME}_web
+# ← docker build --target module-installer produces the builder image
+
+# ---- Module builder (enterprise runtime — runs next build) ------------------
+FROM module-installer AS module-builder
+RUN npm run build
+
+# ---- Runtime ----------------------------------------------------------------
+FROM node:24-alpine AS runtime
+RUN addgroup -S -g 1001 appuser \
+ && adduser  -S -u 1001 -G appuser -H -s /sbin/nologin appuser
+WORKDIR /app
+
+COPY --from=module-builder --chown=1001:1001 /app/public              ./public
+COPY --from=module-builder --chown=1001:1001 /app/.next/standalone    ./
+COPY --from=module-builder --chown=1001:1001 /app/.next/static        ./.next/static
+
+RUN printf '#!/bin/sh\nif [ "$ACCEPT_LICENSE" != "yes" ]; then\n  echo "========================================================"\n  echo "  PROPRIETARY SOFTWARE — CogniWorks"\n  echo "  You must accept the license to use this software."\n  echo "  Set ACCEPT_LICENSE=yes to accept."\n  echo "  See LICENSE for full terms."\n  echo "========================================================"\n  exit 1\nfi\nexec "$@"\n' > /usr/local/bin/entrypoint.sh \
+ && chmod +x /usr/local/bin/entrypoint.sh
+
+USER appuser
+ENV NODE_ENV=production \
+    PORT=3002 \
+    HOSTNAME=0.0.0.0 \
+    NODE_OPTIONS="--max-old-space-size=384" \
+    NODE_COMPILE_CACHE=/tmp/.node-compile-cache
+EXPOSE 3002
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD node -e "require('http').get('http://localhost:'+process.env.PORT+'/', r => process.exit(r.statusCode >= 200 && r.statusCode < 400 ? 0 : 1)).on('error', () => process.exit(1))"
+LABEL org.opencontainers.image.source="https://github.com/cogniworks/mycel_enterprise" \
+      org.opencontainers.image.description="Mycel Enterprise Next.js web module (composed atop mycel_core_web)" \
+      org.opencontainers.image.vendor="CogniWorks" \
+      org.opencontainers.image.licenses="LicenseRef-Proprietary" \
+      mycel.artifact.type="web" \
+      mycel.platform.runtime="nextjs-standalone" \
+      mycel.base.distro="alpine"
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["node", "server.js"]

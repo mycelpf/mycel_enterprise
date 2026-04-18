@@ -1,0 +1,68 @@
+# mycel_enterprise/infra/dockerfile/Dockerfile.service
+#
+# Release-based module image for mycel_enterprise service.
+# FROM: ghcr.io/mycelpf/mycel_core_service (pre-built core base image).
+#
+# Multi-stage build (mirrors mycel_iam pattern):
+#   builder: fresh python:3.12-slim + core site-packages + enterprise deps installed
+#   runtime: FROM mycel_core_service + builder site-packages + compiled enterprise source
+#
+# Vera services build FROM this image to inherit JWT auth middleware automatically.
+
+ARG CORE_VERSION=latest
+
+# ---- Build stage ----
+FROM ghcr.io/mycelpf/mycel_core_service_py:${CORE_VERSION} AS core
+
+FROM python:3.12-slim AS builder
+WORKDIR /build
+
+ARG ROOT_MODULE_NAME=mycel_enterprise
+
+# Copy core site-packages so enterprise deps resolve against same versions
+COPY --from=core /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+
+# Install enterprise deps (pyjwt[crypto] etc.)
+COPY ${ROOT_MODULE_NAME}_service_py/pyproject.toml ./app/
+RUN pip install --no-cache-dir -e ./app/
+
+# Copy full module source
+COPY ${ROOT_MODULE_NAME}_service_py ./app_full
+
+# ---- Runtime stage ----
+FROM ghcr.io/mycelpf/mycel_core_service_py:${CORE_VERSION}
+
+ARG ROOT_MODULE_NAME=mycel_enterprise
+ARG SUBMODULES=""
+
+USER root
+WORKDIR /app
+
+# Install enterprise deps on top of core
+COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+
+# Copy full module source
+COPY --from=builder /build/app_full ./${ROOT_MODULE_NAME}_service
+
+# Compile module source to .pyc, promote to package level, strip .py source.
+RUN find ./${ROOT_MODULE_NAME}_service/ -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null; \
+    python -OO -m compileall -q ./${ROOT_MODULE_NAME}_service/ \
+    && find ./${ROOT_MODULE_NAME}_service/ -path '*/__pycache__/*.pyc' | while read pyc; do \
+         dir="$(dirname "$(dirname "$pyc")")"; \
+         base="$(basename "$pyc" | sed 's/\.cpython-[0-9]*\.\{0,1\}\(opt-[0-9]*\.\)\{0,1\}pyc/.pyc/')"; \
+         cp "$pyc" "$dir/$base"; \
+       done \
+    && find ./${ROOT_MODULE_NAME}_service/ -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null; true \
+    && find ./${ROOT_MODULE_NAME}_service/ -name "*.py" -type f -delete
+
+RUN chown -R appuser:appuser /app
+
+# License
+COPY LICENSE ./LICENSE
+
+ENV ROOT_MODULE_NAME=${ROOT_MODULE_NAME}
+ENV SUBMODULES=${SUBMODULES}
+
+EXPOSE 3000
+USER appuser
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "3000"]
